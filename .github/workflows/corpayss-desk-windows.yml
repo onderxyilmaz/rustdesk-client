@@ -1,0 +1,314 @@
+# CorpayssDesk: Windows x86_64 build of the Corpayss-branded client.
+#
+# A trimmed copy of the x86_64 path of `build-for-windows-flutter` in flutter-build.yml,
+# started by hand (workflow_dispatch) on the fork. It reuses upstream's bridge and
+# RustDeskTempTopMostWindow workflows unchanged and leaves out everything the fork does
+# not do: signing, MSI/portable templates, update metadata and GitHub releases.
+#
+# The identity and server settings are compile-time constants read with `option_env!`
+# in src/common.rs (`BUILD_APP_NAME`, `BUILD_RENDEZVOUS_SERVER`, `BUILD_RS_PUB_KEY`,
+# `BUILD_API_SERVER`). The inputs below only override the defaults baked into the source.
+#
+# When upstream bumps a pinned version or hash in flutter-build.yml (Flutter, LLVM, vcpkg,
+# engine zip, driver zips, action SHAs), mirror it here.
+name: CorpayssDesk Windows x86_64
+
+on:
+  workflow_dispatch:
+    inputs:
+      app-name:
+        description: "App name (config dir, service, exe, URL scheme). Must match flutter/windows/CMakeLists.txt BINARY_NAME."
+        type: string
+        default: "CorpayssDesk"
+      rendezvous-server:
+        description: "ID/relay server host"
+        type: string
+        default: "rustdesk.corpayss.com"
+      rs-pub-key:
+        description: "ID server public key"
+        type: string
+        default: "T2KvnldmFJSX1UzLFxhfWxZoVKW0wQver6De93C3+7Y="
+      api-server:
+        description: "API server URL"
+        type: string
+        default: "https://rustdesk.corpayss.com"
+      manufacturer:
+        description: "Manufacturer shown by the MSI (Apps & features)"
+        type: string
+        default: "Corpayss"
+      build-msi:
+        description: "Also build the MSI installer"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  # Pinned versions: keep in step with flutter-build.yml.
+  SCITER_RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  # Build-time settings consumed by `option_env!` in src/common.rs.
+  APP_NAME: ${{ inputs.app-name }}
+  RENDEZVOUS_SERVER: ${{ inputs.rendezvous-server }}
+  RS_PUB_KEY: ${{ inputs.rs-pub-key }}
+  API_SERVER: ${{ inputs.api-server }}
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: true
+
+  build-RustDeskTempTopMostWindow:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  build-windows-x86_64:
+    name: x86_64-pc-windows-msvc
+    needs: [build-RustDeskTempTopMostWindow, generate-bridge]
+    runs-on: windows-2022
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      VCPKG_TRIPLET: x64-windows-static
+      FLUTTER_ARCH: x64
+      DIST: dist
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Read version from Cargo.toml
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Building ${APP_NAME} ${version} for ${RENDEZVOUS_SERVER} (api ${API_SERVER})"
+
+      - name: Check the exe name matches the app name
+        shell: bash
+        run: |
+          binary_name=$(sed -n 's/^set(BINARY_NAME "\(.*\)")/\1/p' flutter/windows/CMakeLists.txt)
+          if [ "$binary_name" != "$APP_NAME" ]; then
+            echo "::error::flutter/windows/CMakeLists.txt BINARY_NAME is '$binary_name' but APP_NAME is '$APP_NAME'; the installer and MSI look for <APP_NAME>.exe"
+            exit 1
+          fi
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        id: flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      # https://github.com/flutter/flutter/issues/155685
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+            git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: ${{ env.TARGET }}
+          components: "rustfmt"
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      # The fork has no master pushes that would seed the cache, so every run restores and,
+      # when it built a package, saves. The first run builds everything (about an hour).
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ env.TARGET }}
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet ${{ env.VCPKG_TRIPLET }} \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ env.VCPKG_TRIPLET }}-rel-out.log" || true
+        shell: bash
+
+      - name: Save vcpkg binary cache
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ env.TARGET }}
+
+      - name: Build ${{ env.APP_NAME }}
+        run: |
+          # Same flags as upstream's x86_64 Windows build. APP_NAME/RENDEZVOUS_SERVER/RS_PUB_KEY/API_SERVER
+          # are in the environment, so cargo bakes them in through option_env!.
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/${{ env.FLUTTER_ARCH }}/runner/Release ./${{ env.DIST }}
+          if (-not (Test-Path "./${{ env.DIST }}/${{ env.APP_NAME }}.exe")) { throw "${{ env.APP_NAME }}.exe not found in the Flutter build output" }
+
+          # Virtual display driver, as upstream.
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath .
+          Remove-Item -Path usbmmidd_v2\Win32 -Recurse
+          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
+          mv -Force .\usbmmidd_v2 ./${{ env.DIST }}
+
+          # Remote printer driver, as upstream (the driver folder name is fixed in the code).
+          try {
+            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
+            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
+            $checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
+            $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
+            $checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
+            $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
+            if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
+                Write-Output "rustdesk_printer_driver_v4-1.4, checksums match, extract the file."
+                Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
+                mkdir ./${{ env.DIST }}/drivers
+                mv -Force .\rustdesk_printer_driver_v4-1.4 ./${{ env.DIST }}/drivers/RustDeskPrinterDriver
+                Expand-Archive printer_driver_adapter.zip -DestinationPath .
+                mv -Force .\printer_driver_adapter.dll ./${{ env.DIST }}
+            } elseif ($checksum_driver -ne $downloadsum_driver.Hash) {
+                Write-Output "::error::rustdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch"
+                exit 1
+            } else {
+                Write-Output "::error::printer_driver_adapter.zip: SHA-256 mismatch"
+                exit 1
+            }
+          } catch {
+              Write-Host "Ignore the printer driver error."
+          }
+
+      - name: find Runner.res
+        # The portable packer takes its icon and version info from Runner.res (built from Runner.rc).
+        continue-on-error: true
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res");
+          if [ "$runner_res" == "" ]; then
+            echo "Runner.res: not found";
+          else
+            echo "Runner.res: $runner_res";
+            cp $runner_res ./libs/portable/Runner.res;
+            ls -l ./libs/portable/Runner.res;
+          fi
+
+      - name: Download RustDeskTempTopMostWindow artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: topmostwindow-artifacts-x64
+          path: ./${{ env.DIST }}
+
+      - name: Verify the built exe runs and reports its version
+        shell: powershell
+        run: |
+          $reportedVersion = (& ".\${{ env.DIST }}\${{ env.APP_NAME }}.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "${{ env.APP_NAME }}.exe --version exited with $LASTEXITCODE"
+          }
+          if ($reportedVersion -cne $env:VERSION) {
+            throw "${{ env.APP_NAME }} reports version '$reportedVersion', expected '$env:VERSION'"
+          }
+
+      - name: Upload unsigned folder
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.APP_NAME }}-unsigned-windows-x86_64
+          path: ${{ env.DIST }}
+
+      - name: Build self-extracting executable
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../${DIST}/ -o . -e ../../${DIST}/${APP_NAME}.exe
+          popd
+          mkdir -p ./Output
+          mv ./target/release/rustdesk-portable-packer.exe ./Output/${APP_NAME}-${VERSION}-x86_64.exe
+
+      - name: Add MSBuild to PATH
+        if: ${{ inputs.build-msi }}
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Build msi
+        if: ${{ inputs.build-msi }}
+        run: |
+          pushd ./res/msi
+          python preprocess.py --arp -d ../../${{ env.DIST }} --app-name "${{ env.APP_NAME }}" --manufacturer "${{ inputs.manufacturer }}"
+          nuget restore msi.sln
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          mv $msi.FullName ../../Output/${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.msi
+          popd
+          Get-ChildItem ./Output | ForEach-Object { "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+
+      - name: Upload installers
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-windows-x86_64
+          path: ./Output
+          if-no-files-found: error
