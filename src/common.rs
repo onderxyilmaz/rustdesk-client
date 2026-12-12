@@ -2526,8 +2526,78 @@ pub const BUILD_APP_NAME: &str = match option_env!("APP_NAME") {
     None => "CorpayssDesk",
 };
 
+/// CorpayssDesk: embedded ID/relay server. Override at build time with `RENDEZVOUS_SERVER`;
+/// an empty value disables all embedded server settings (stock RustDesk behaviour).
+pub const BUILD_RENDEZVOUS_SERVER: &str = match option_env!("RENDEZVOUS_SERVER") {
+    Some(host) => host,
+    None => "rustdesk.corpayss.com",
+};
+
+/// CorpayssDesk: the ID server's public key (not a secret). Override with `RS_PUB_KEY`.
+pub const BUILD_RS_PUB_KEY: &str = match option_env!("RS_PUB_KEY") {
+    Some(key) => key,
+    None => "T2KvnldmFJSX1UzLFxhfWxZoVKW0wQver6De93C3+7Y=",
+};
+
+/// CorpayssDesk: the API server (address book, console, device registration). Override with `API_SERVER`.
+pub const BUILD_API_SERVER: &str = match option_env!("API_SERVER") {
+    Some(url) => url,
+    None => "https://rustdesk.corpayss.com",
+};
+
+/// Pins the embedded server settings the same way upstream's signed custom-client config does:
+/// `OVERWRITE_SETTINGS` wins over the user's config file (`Config::get_option`), the UI shows the
+/// option as fixed (`is_option_fixed`) and `Config::set_option` refuses to store a different value.
+/// The relay server is left to the ID server's reply (falls back to `<host>:21117`).
+fn apply_embedded_server_settings() {
+    if BUILD_RENDEZVOUS_SERVER.is_empty() {
+        return;
+    }
+    *config::PROD_RENDEZVOUS_SERVER.write().unwrap() = BUILD_RENDEZVOUS_SERVER.to_owned();
+    {
+        let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();
+        overwrite.insert(
+            keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(),
+            BUILD_RENDEZVOUS_SERVER.to_owned(),
+        );
+        if !BUILD_RS_PUB_KEY.is_empty() {
+            overwrite.insert(keys::OPTION_KEY.to_owned(), BUILD_RS_PUB_KEY.to_owned());
+        }
+        if !BUILD_API_SERVER.is_empty() {
+            overwrite.insert(keys::OPTION_API_SERVER.to_owned(), BUILD_API_SERVER.to_owned());
+        }
+    }
+    // The values cannot be changed anyway; hide the ID/Relay server dialog so the UI does not
+    // offer an edit that `Config::set_option` would silently drop.
+    config::BUILTIN_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_HIDE_SERVER_SETTINGS.to_owned(), "Y".to_owned());
+}
+
+/// CorpayssDesk security policy: incoming sessions are accepted only by a click on this
+/// machine (`approve-mode = click`, see `password::approve_mode()` and the login handling in
+/// `server/connection.rs`), and the permanent password stays disabled even if the mode were
+/// ever changed (`verification-method = use-temporary-password`, `password::permanent_enabled()`).
+/// Both are pinned through `OVERWRITE_SETTINGS`, so neither the user nor an API-server strategy
+/// sync (`hbbs_http::sync`) can store a different value. To make them mere defaults that the
+/// user may change, move them to `DEFAULT_SETTINGS`.
+const EMBEDDED_SECURITY_SETTINGS: &[(&str, &str)] = &[
+    (keys::OPTION_APPROVE_MODE, "click"),
+    (keys::OPTION_VERIFICATION_METHOD, "use-temporary-password"),
+];
+
+fn apply_embedded_security_settings() {
+    let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();
+    for (key, value) in EMBEDDED_SECURITY_SETTINGS {
+        overwrite.insert(key.to_string(), value.to_string());
+    }
+}
+
 pub fn load_custom_client() {
     *config::APP_NAME.write().unwrap() = BUILD_APP_NAME.to_owned();
+    apply_embedded_server_settings();
+    apply_embedded_security_settings();
 
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
