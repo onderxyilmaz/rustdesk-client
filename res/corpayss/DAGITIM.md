@@ -1,0 +1,124 @@
+# CorpayssDesk — Dağıtım ve Bakım Notları
+
+CorpayssDesk, RustDesk 1.5.5 üzerine kurulu, Corpayss sunucusuna gömülü ayarlarla
+bağlanan ayrı adlı bir istemcidir. Bu dosya derleme, dağıtım, güncelleme ve
+lisans konularını toplar. Kaynak: `onderxyilmaz/rustdesk-client`, dal `corpayss-desk`.
+
+## 1. Derleme (GitHub Actions)
+
+Yerelde derleme yapılmaz. Workflow: `.github/workflows/corpayss-desk-windows.yml`
+(yalnızca Windows x86_64, `workflow_dispatch`).
+
+```powershell
+gh workflow run corpayss-desk-windows.yml --ref corpayss-desk
+gh run list --workflow corpayss-desk-windows.yml --limit 3
+gh run download <RUN_ID> -n CorpayssDesk-1.5.5-windows-x86_64 -D <bos_klasor>
+```
+
+- Süre: yaklaşık 40 dakika (vcpkg önbelleği doluyken daha kısa).
+- Artifact `CorpayssDesk-<sürüm>-windows-x86_64` içinde:
+  - `CorpayssDesk-<sürüm>-x86_64.exe` — kendiliğinden açılan (portable) kurucu
+  - `CorpayssDesk-<sürüm>-x86_64.msi` — MSI kurucu (toplu dağıtım için tercih edilen)
+- Artifact `CorpayssDesk-unsigned-windows-x86_64`: paketlenmemiş ham `dist` klasörü (hata ayıklama için).
+- Workflow girdileri (`app-name`, `rendezvous-server`, `rs-pub-key`, `api-server`, `manufacturer`)
+  varsayılan olarak Corpayss değerleriyle dolu; normalde girdi vermek gerekmez.
+- Sadece `corpayss-desk` dalından çalışır: GitHub `workflow_dispatch` için workflow dosyasının
+  fork'un **varsayılan dalında** olmasını ister; bu yüzden fork'un varsayılan dalı `corpayss-desk`'tir.
+  `master` upstream aynasıdır, dokunulmaz.
+- Workflow'da `unzip` kurma adımı vardır: `windows-2022` imajının 20261207 sürümünde `unzip` yok
+  ve `flutter-action` onsuz sessizce başarısız oluyor ("flutter is not recognized").
+
+## 2. Kurulum ve birlikte çalışma
+
+- MSI: `C:\Program Files\CorpayssDesk\`, Windows servisi `CorpayssDesk`, kayıt defteri
+  `HKLM\SOFTWARE\CorpayssDesk`, Başlat menüsü ve masaüstü kısayolu, URL şeması `corpayssdesk://`.
+- Normal RustDesk ile aynı makinede sorunsuz çalışır: ayrı servis, ayrı config klasörü, ayrı ID.
+  İkisi de aynı anda "Hazır" durumunda kalır.
+- Kullanıcı ayar dosyaları: `%AppData%\CorpayssDesk\config\CorpayssDesk*.toml`.
+- **Servisin** ayar ve log dosyaları kullanıcı profilinde değildir (servis LocalSystem olarak çalışır):
+  `C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\CorpayssDesk\`.
+  ID'yi sıfırlamak için (yönetici PowerShell):
+
+```powershell
+Stop-Service CorpayssDesk; Remove-Item "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\CorpayssDesk\config\CorpayssDesk.toml"; Start-Service CorpayssDesk
+```
+
+- Gömülü ayarlar (kaynak: `src/common.rs`, `load_custom_client()`):
+  - ID/relay sunucusu `rustdesk.corpayss.com`, API `https://rustdesk.corpayss.com`, sunucu public key'i.
+    Ayarlar → Ağ ekranında ID/Relay satırı gizlidir; kullanıcı değiştiremez.
+  - Güvenlik: `approve-mode=click` (bağlantı tıklama ile onaylanır), kalıcı parola kapalı,
+    sadece tek seferlik parola. Bunlar `OVERWRITE_SETTINGS` ile kilitlidir, arayüzden değiştirilemez.
+  - Cihaz ID'si ilk açılışta MAC adresi + uygulama adından türetilir; böylece aynı makinedeki
+    normal RustDesk ile farklı ID alır (ikisi de aynı sunucuya kayıtlı olduğunda çakışmaz).
+    Zeynep gibi normal RustDesk'ten CorpayssDesk'e geçen kullanıcıların ID'si değişir;
+    adres defterini güncellemeyi unutma.
+
+## 3. İmzasız exe: SmartScreen ve Defender
+
+Mevcut paketler **kod imzalı değil**. Beklenen davranış:
+
+- İndirme sonrası Windows SmartScreen "Windows PC'nizi korudu" uyarısı verir.
+  Kullanıcı **Daha fazla bilgi → Yine de çalıştır** demelidir.
+- Tarayıcı (Edge/Chrome) indirmeyi "yaygın olarak indirilmiyor" diye engelleyebilir; "Sakla" seçilir.
+- Defender genelde engellemez; engellerse MSI'ı Defender'da "izin ver" ile geçilir.
+- MSI, exe'ye göre daha az uyarı üretir; dağıtımda **MSI'ı** tercih et.
+
+Kurumsal dağıtımda uyarıyı tamamen kaldırmanın yolları (ucuzdan pahalıya):
+
+1. **İç ağdan dağıtım:** MSI'ı paylaşımlı klasörden veya Intune/GPO ile kurmak SmartScreen'i tetiklemez
+   (SmartScreen yalnızca internetten indirilen, "Mark of the Web" taşıyan dosyalara bakar).
+2. **OV kod imzalama sertifikası** (Sectigo, DigiCert, GlobalSign; 2023'ten beri donanım token/HSM zorunlu).
+   SmartScreen itibarı zamanla oluşur; ilk haftalarda uyarı sürebilir.
+3. **EV kod imzalama sertifikası:** SmartScreen itibarı anında gelir, uyarı hiç çıkmaz. Daha pahalı.
+4. **Azure Trusted Signing** (Azure aboneliği zaten var): aylık ücretli, EV'ye yakın itibar,
+   GitHub Actions'tan `azure/trusted-signing-action` ile imzalanabilir. Şirket için en pratik seçenek.
+
+İmzalama eklenirse workflow'da imzalanacak dosyalar: `dist\CorpayssDesk.exe` (paketlemeden önce),
+sonra `Output\CorpayssDesk-*.exe` ve `Output\CorpayssDesk-*.msi`. Upstream `flutter-build.yml`'deki
+`Sign rustdesk files` adımı (signtool) örnek alınabilir.
+
+## 4. Upstream (rustdesk/rustdesk) güncellemelerini alma
+
+Fork'taki değişiklikler 25 dosyada, çoğu birkaç satır. Çakışma riski en çok `src/common.rs`
+(fork fonksiyonları `load_custom_client()` çevresinde) ve `flutter/lib/desktop/pages/desktop_setting_page.dart`'ta.
+
+```powershell
+git remote add upstream https://github.com/rustdesk/rustdesk.git   # bir kez
+git fetch upstream --tags
+git checkout corpayss-desk
+git merge 1.5.6            # yeni etiket; master'a değil, doğrudan etikete merge
+git submodule update --init --recursive
+```
+
+Merge sonrası kontrol listesi:
+
+- `src/common.rs`: `load_custom_client()` hâlâ `core_main.rs`, `flutter_ffi.rs` ve servis girişinden çağrılıyor mu?
+  Fork'un `apply_embedded_*` fonksiyonları yerinde mi?
+- `flutter/windows/CMakeLists.txt`: `BINARY_NAME` "CorpayssDesk" kaldı mı?
+- `flutter/windows/runner/Runner.rc`, `libs/portable/Cargo.toml`: sürüm bilgisi Corpayss mi?
+- İkonlar (`res/*.png`, `res/icon.ico`, `flutter/assets/*`): upstream ikon değiştirdiyse
+  `python res/corpayss/gen_icons.py` ile yeniden üret.
+- `.github/workflows/corpayss-desk-windows.yml`: upstream `flutter-build.yml`'deki
+  Flutter/Rust/LLVM/vcpkg sürüm pinlerini ve custom engine hash'ini karşılaştır, gerekirse eşitle.
+- `libs/hbb_common` submodule'ü upstream'in yeni commit'ine geçer; fork orada değişiklik yapmaz.
+- Workflow'u çalıştır, MSI'ı normal RustDesk'in de kurulu olduğu bir makinede test et
+  (iki servis, iki ID, konsolda görünüm, tıklama ile onay).
+
+`master` dalını upstream ile eşitlemek isteğe bağlıdır: `git checkout master && git merge --ff-only upstream/master && git push origin master`.
+Asla upstream'e push yapılmaz.
+
+## 5. Lisans (AGPL-3.0)
+
+RustDesk AGPL-3.0 lisanslıdır. CorpayssDesk dağıtılan türev bir çalışmadır; yükümlülükler:
+
+- Değiştirilmiş kaynak kodu alıcılara açık olmalı. Fork **public** (`github.com/onderxyilmaz/rustdesk-client`,
+  dal `corpayss-desk`); her dağıtılan MSI/exe bu daldaki bir commit'ten üretilir. Bu yeterlidir.
+- Hakkında sayfası RustDesk'e ve AGPL-3.0'a atıf yapar ("Based on RustDesk © Purslane Tech Pte. Ltd."); kaldırma.
+- Sunucu public key'i ve adresleri kaynakta durur; bunlar gizli değildir. Private key, token, parola repoya girmez.
+- Kaynak dalını silmeden veya repoyu private yapmadan önce lisans yükümlülüğünü yeniden değerlendir.
+
+## 6. Sürüm kayıtları
+
+| Tarih | Commit | Run | Not |
+|---|---|---|---|
+| 2026-12-12 | `abb9f374f` | 48932061006 | İlk dağıtım adayı: ayrı kimlik, gömülü sunucu/güvenlik, Corpayss ikon ve Hakkında sayfası |
