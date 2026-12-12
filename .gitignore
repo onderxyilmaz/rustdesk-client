@@ -15,6 +15,12 @@ src/version.rs
 cert.pfx
 *.bak
 *png
+# CorpayssDesk branding: tracked despite the *png rule above (res/*.png are force-added upstream).
+!res/corpayss/*.png
+!flutter/assets/icon.png
+!flutter/assets/logo.png
+!flutter/assets/logo_light.png
+!flutter/assets/logo_dark.png
 *svg
 *jpg
 sciter.dll
