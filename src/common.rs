@@ -2515,7 +2515,20 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+/// CorpayssDesk: the build-time app name. `load_custom_client()` is the hook upstream
+/// runs at every entry point (core_main, flutter_ffi, service) before `Config` is first
+/// loaded, because the config dir, IPC pipe, service name, install dir, registry keys and
+/// URL scheme are all derived from `APP_NAME`. Setting it here needs no change inside the
+/// `hbb_common` submodule. Override at build time with the `APP_NAME` environment variable;
+/// the default is the fork's own name so a build never collides with a stock RustDesk install.
+pub const BUILD_APP_NAME: &str = match option_env!("APP_NAME") {
+    Some(name) => name,
+    None => "CorpayssDesk",
+};
+
 pub fn load_custom_client() {
+    *config::APP_NAME.write().unwrap() = BUILD_APP_NAME.to_owned();
+
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

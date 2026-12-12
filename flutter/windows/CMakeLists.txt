@@ -4,7 +4,8 @@ project(rustdesk LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "rustdesk")
+# CorpayssDesk: must match the Rust-side APP_NAME (installer and MSI look for <APP_NAME>.exe).
+set(BINARY_NAME "CorpayssDesk")
 
 # Explicitly opt into modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
