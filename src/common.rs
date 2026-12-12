@@ -2594,10 +2594,44 @@ fn apply_embedded_security_settings() {
     }
 }
 
+/// CorpayssDesk: a device ID that differs from stock RustDesk's on the same machine.
+///
+/// Upstream derives the ID from the MAC address (`Config::get_auto_id()`), so a stock RustDesk
+/// and this client on one computer would register the same ID with the same machine UUID; hbbs
+/// then accepts both and keeps overwriting the stored public key, and connections to that ID
+/// land on whichever client registered last. On the very first start (no config file yet) this
+/// derives a 9-digit ID from SHA-256(MAC bytes || app name) instead. It is deterministic, so the
+/// service, tray and UI processes that start together all compute the same value, and an
+/// existing config keeps its ID across upgrades. Without a MAC address upstream's behaviour
+/// stays in place.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn apply_embedded_device_id() {
+    use hbb_common::sha2::{Digest, Sha256};
+
+    if Config::file().exists() {
+        return;
+    }
+    let Ok(Some(mac)) = mac_address::get_mac_address() else {
+        return;
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(mac.bytes());
+    hasher.update(BUILD_APP_NAME.as_bytes());
+    let digest = hasher.finalize();
+    let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    let id = (100_000_000 + (n % 900_000_000)).to_string();
+    log::info!("Generated {} id {}", BUILD_APP_NAME, id);
+    Config::set_id(&id);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn apply_embedded_device_id() {}
+
 pub fn load_custom_client() {
     *config::APP_NAME.write().unwrap() = BUILD_APP_NAME.to_owned();
     apply_embedded_server_settings();
     apply_embedded_security_settings();
+    apply_embedded_device_id();
 
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
