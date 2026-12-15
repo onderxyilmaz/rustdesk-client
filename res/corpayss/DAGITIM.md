@@ -174,3 +174,4 @@ RustDesk AGPL-3.0 lisanslıdır. CorpayssDesk dağıtılan türev bir çalışma
 |---|---|---|---|
 | 2026-12-12 | `abb9f374f` | 48932061006 | İlk dağıtım adayı: ayrı kimlik, gömülü sunucu/güvenlik, Corpayss ikon ve Hakkında sayfası |
 | 2026-12-15 | `fc9a63c09` | 49581392419 | İlk macOS (Intel) DMG'si, imzasız: ad-hoc + hardened runtime yüzünden M6 Mac'te açılışta çöktü, **kullanma** |
+| 2026-12-16 | `a7216b78b` | 49633536070 | İlk **imzalı + notarize** Intel DMG (`CorpayssDesk-1.5.5-macos-x86_64`); notarization `a0323cca-b7f5-46fb-8ec5-ffd871f21b03` Accepted, staple/spctl/launch testi geçti |
