@@ -85,9 +85,10 @@ jobs:
             jobs+=('{"target":"x86_64-apple-darwin","os":"macos-26-intel","extra-build-args":"","arch":"x86_64","vcpkg-triplet":"x64-osx"}')
           fi
           if [ "$BUILD_AARCH64" = "true" ]; then
-            # Upstream uses macos-26; its arm64 pool is capacity-constrained on GitHub and a job
-            # can sit 15 min without a runner and get cancelled. macos-15 is arm64 as well.
-            jobs+=('{"target":"aarch64-apple-darwin","os":"macos-15","extra-build-args":"--screencapturekit","arch":"aarch64","vcpkg-triplet":"arm64-osx"}')
+            # Same runner as upstream. GitHub's arm64 pool is capacity-constrained: during
+            # US daytime a job can sit 15 min without a runner and get cancelled (macos-15
+            # behaves the same); dispatch the aarch64 build at night (UTC) if that happens.
+            jobs+=('{"target":"aarch64-apple-darwin","os":"macos-26","extra-build-args":"--screencapturekit","arch":"aarch64","vcpkg-triplet":"arm64-osx"}')
           fi
           if [ ${#jobs[@]} -eq 0 ]; then
             echo "::error::Both architectures are switched off"
@@ -137,7 +138,10 @@ jobs:
 
       - name: Install build runtime
         run: |
-          brew install llvm create-dmg
+          # No `llvm`: bindgen loads Xcode's libclang first, and Homebrew has no Intel bottles
+          # any more, so `brew install llvm` builds LLVM from source for hours and then fails
+          # (same fix as upstream master).
+          brew install create-dmg
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
           else
