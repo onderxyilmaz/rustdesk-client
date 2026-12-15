@@ -39,6 +39,11 @@ Corpayss çalışanlarına ayar yapmadan dağıtılabilmeli.
    `verification-method=use-temporary-password` (OVERWRITE → arayüzden değişmez).
 4. **Build** — tamam. `.github/workflows/corpayss-desk-windows.yml` (`workflow_dispatch`, Windows x86_64, ~40 dk).
    Artifact: `CorpayssDesk-<sürüm>-windows-x86_64` (exe + MSI).
+   macOS: `.github/workflows/corpayss-desk-macos.yml` (girdiler `build-x86_64` / `build-aarch64`). Intel DMG tamam
+   (run 49581392419, ~85 dk). **aarch64 bekliyor:** GitHub arm64 runner'ı gündüz bulunamıyor, gece başlat.
+   Branding: `flutter/macos/Runner/Configs/AppInfo.xcconfig` (`PRODUCT_NAME`, bundle id `com.corpayss.corpayssdesk`),
+   `MainMenu.xib` `customModule` = PRODUCT_NAME (yoksa açılışta çöker), `AppIcon.icns` + tray PNG'leri `gen_icons.py` üretir.
+   Rust tarafında değişiklik gerekmedi (`correct_app_name()` launchd plist'lerini çalışma zamanında düzeltir).
 5. **Test** — çoğu tamam: iki servis, iki ID (RustDesk 119 298 689, CorpayssDesk 544 942 469), konsolda ikisi de görünür,
    tıklama ile onay çalışıyor. **Kalan:** CORP-ZEYNEP ile gerçek iki yönlü bağlantı testi.
 6. **Dağıtım notları** — tamam: `res/corpayss/DAGITIM.md` (SmartScreen/imzalama, upstream merge rutini, lisans).
@@ -53,6 +58,10 @@ Corpayss çalışanlarına ayar yapmadan dağıtılabilmeli.
 - `.gitignore`'da `*png` toplu dışlama var; yeni PNG'ler için `!` istisnası gerekir.
 - İkon/logo tek kaynaktan üretilir: `python res/corpayss/gen_icons.py` (Pillow), kaynak `res/corpayss/corpayss-logo.png`.
 - Hakkında sayfası: website/gizlilik `corpayss.com` ve `corpayss.com/privacy-policy`; RustDesk/AGPL atfı korunur.
+- macOS CI: Homebrew Intel bottle vermiyor → `brew install llvm` 5+ saat kaynaktan derleyip patlar; llvm kurulmaz (Xcode libclang yeter).
+  `matrix` job-level `if` içinde kullanılamaz; matris `plan` job'ında JSON olarak üretilir. arm64 runner (`macos-26`/`macos-15`)
+  ABD gündüzünde 15 dk sonra "not acquired by Runner" ile iptal olur; upstream gece 03:00 TR'de anında alıyor.
+- macOS test: kullanıcının Mac'i MacBook Pro 14" M6, macOS 27.2.1; Intel DMG Rosetta ile çalışır. İmzasız → `xattr -d com.apple.quarantine`.
 
 ## Dikkat
 - Lisans: RustDesk AGPL-3.0. Fork public olduğu sürece kaynak yükümlülüğü karşılanır; repoyu private yapma.

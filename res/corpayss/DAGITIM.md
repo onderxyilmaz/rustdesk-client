@@ -28,6 +28,34 @@ gh run download <RUN_ID> -n CorpayssDesk-1.5.5-windows-x86_64 -D <bos_klasor>
 - Workflow'da `unzip` kurma adımı vardır: `windows-2022` imajının 20261207 sürümünde `unzip` yok
   ve `flutter-action` onsuz sessizce başarısız oluyor ("flutter is not recognized").
 
+## 1b. macOS derlemesi (GitHub Actions)
+
+Workflow: `.github/workflows/corpayss-desk-macos.yml` (`workflow_dispatch`; girdiler `build-x86_64`,
+`build-aarch64`, varsayılan ikisi de açık). Mac'te derleme yapılmaz; Mac yalnızca test ve (ileride) imzalama için gerekir.
+
+```powershell
+gh workflow run corpayss-desk-macos.yml --ref corpayss-desk -f build-x86_64=true -f build-aarch64=false
+gh run list --workflow corpayss-desk-macos.yml --limit 3
+gh run download <RUN_ID> -n CorpayssDesk-1.5.5-macos-x86_64 -D <bos_klasor>
+```
+
+- Artifact `CorpayssDesk-<sürüm>-macos-<arch>` içinde imzasız `CorpayssDesk-<sürüm>-<arch>.dmg` (~36 MB).
+- Bundle id `com.corpayss.corpayssdesk`, URL şeması `corpayssdesk://`, uygulama `CorpayssDesk.app`;
+  launchd etiketleri `com.carriez.CorpayssDesk_service` / `_server` (upstream `correct_app_name()` ile türetir).
+  Kişisel RustDesk ile aynı Mac'te yan yana çalışır.
+- **Intel (x86_64)**: `macos-26-intel` runner'ı hemen alınır, ~85 dk. Apple Silicon Mac'te Rosetta 2 ile çalışır.
+  Homebrew Intel için paket vermediğinden workflow'da `brew install llvm` **yoktur** (kaynaktan 5+ saat derleyip
+  patlıyor; Xcode'un libclang'i yetiyor). GitHub Intel runner'ları 2027'de kaldırılacak.
+- **Apple Silicon (aarch64)**: `macos-26` runner'ı gündüz (ABD çalışma saatleri) çoğu zaman bulunamıyor;
+  iş 15 dk bekleyip "not acquired by Runner" ile iptal oluyor. Gece (TR 02:00–06:00) başlatın.
+  Kalıcı çözüm: Mac'te self-hosted runner ya da Mac'te `python3 build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit`.
+- Kurulum: DMG'yi aç → `CorpayssDesk.app`'i Applications'a sürükle → imzasız olduğu için ilk açılışta
+  `xattr -d com.apple.quarantine /Applications/CorpayssDesk.app` **veya** sağ tık → Aç. Sonra Sistem Ayarları →
+  Gizlilik ve Güvenlik'te **Ekran Kaydı** ve **Erişilebilirlik** izni verilir. Kurulum DMG'den değil, Applications'tan
+  başlatılmalı; uygulama `/Applications/<APP_NAME>.app` yolunu bekler.
+- İmzalama/noter: Apple Developer Program ($99/yıl) gerekir; workflow `MACOS_P12_BASE64` vb. sırlar tanımlıysa upstream
+  ile aynı imzalama adımlarına genişletilebilir. Şimdilik imzasız dağıtım + xattr talimatı.
+
 ## 2. Kurulum ve birlikte çalışma
 
 - MSI: `C:\Program Files\CorpayssDesk\`, Windows servisi `CorpayssDesk`, kayıt defteri
@@ -122,3 +150,4 @@ RustDesk AGPL-3.0 lisanslıdır. CorpayssDesk dağıtılan türev bir çalışma
 | Tarih | Commit | Run | Not |
 |---|---|---|---|
 | 2026-12-12 | `abb9f374f` | 48932061006 | İlk dağıtım adayı: ayrı kimlik, gömülü sunucu/güvenlik, Corpayss ikon ve Hakkında sayfası |
+| 2026-12-15 | `fc9a63c09` | 49581392419 | İlk macOS (Intel x86_64) DMG'si, imzasız; Apple Silicon derlemesi runner bekliyor |
