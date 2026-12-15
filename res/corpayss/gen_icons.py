@@ -102,6 +102,18 @@ def main():
     save_ico(mark, ROOT / "res/tray-icon.ico", [16, 32])
     outputs.append("res/tray-icon.ico")
 
+    # macOS app bundle icon (flutter/macos/Runner/Info.plist CFBundleIconFile).
+    icns = ROOT / "flutter/macos/Runner/AppIcon.icns"
+    icon_1024.save(icns, format="ICNS", sizes=[(s, s) for s in (16, 32, 64, 128, 256, 512, 1024)])
+    outputs.append("flutter/macos/Runner/AppIcon.icns")
+
+    # macOS menu-bar icon: a template image, so only the alpha channel matters
+    # (src/tray.rs embeds the dark one). 2x of a 22pt status item.
+    tray = Image.new("RGBA", (44, 44), (0, 0, 0, 0))
+    tray.putalpha(square_icon(mark, 44).getchannel("A"))
+    png("res/mac-tray-dark-x2.png", tray)
+    png("res/mac-tray-light-x2.png", tray)
+
     # Home-screen logo: the dark-theme variant is the source (white lettering);
     # the light-theme variant gets dark lettering. logo.png is the fallback.
     dark = scaled_logo(src, 900)
