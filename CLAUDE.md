@@ -39,8 +39,10 @@ Corpayss çalışanlarına ayar yapmadan dağıtılabilmeli.
    `verification-method=use-temporary-password` (OVERWRITE → arayüzden değişmez).
 4. **Build** — tamam. `.github/workflows/corpayss-desk-windows.yml` (`workflow_dispatch`, Windows x86_64, ~40 dk).
    Artifact: `CorpayssDesk-<sürüm>-windows-x86_64` (exe + MSI).
-   macOS: `.github/workflows/corpayss-desk-macos.yml` (girdiler `build-x86_64` / `build-aarch64`). Intel DMG tamam
-   (run 49581392419, ~85 dk). **aarch64 bekliyor:** GitHub arm64 runner'ı gündüz bulunamıyor, gece başlat.
+   macOS: `.github/workflows/corpayss-desk-macos.yml` (girdiler `build-x86_64` / `build-aarch64` / `sign`).
+   Developer ID imza + notarization + staple (secret'lar: `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD`, `NOTARY_KEY_P8_BASE64`,
+   `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID`; değerlerini asla isteme/loglama). Script'ler `.github/scripts/corpayss-macos-*.sh`
+   ve upstream `sign-macos-app.sh`. **aarch64 bekliyor:** GitHub arm64 runner'ı gündüz bulunamıyor, gece (03:00 TR) başlat.
    Branding: `flutter/macos/Runner/Configs/AppInfo.xcconfig` (`PRODUCT_NAME`, bundle id `com.corpayss.corpayssdesk`),
    `MainMenu.xib` `customModule` = PRODUCT_NAME (yoksa açılışta çöker), `AppIcon.icns` + tray PNG'leri `gen_icons.py` üretir.
    Rust tarafında değişiklik gerekmedi (`correct_app_name()` launchd plist'lerini çalışma zamanında düzeltir).
@@ -61,7 +63,12 @@ Corpayss çalışanlarına ayar yapmadan dağıtılabilmeli.
 - macOS CI: Homebrew Intel bottle vermiyor → `brew install llvm` 5+ saat kaynaktan derleyip patlar; llvm kurulmaz (Xcode libclang yeter).
   `matrix` job-level `if` içinde kullanılamaz; matris `plan` job'ında JSON olarak üretilir. arm64 runner (`macos-26`/`macos-15`)
   ABD gündüzünde 15 dk sonra "not acquired by Runner" ile iptal olur; upstream gece 03:00 TR'de anında alıyor.
-- macOS test: kullanıcının Mac'i MacBook Pro 14" M6, macOS 27.2.1; Intel DMG Rosetta ile çalışır. İmzasız → `xattr -d com.apple.quarantine`.
+- macOS test: kullanıcının Mac'i MacBook Pro 14" M6, macOS 27.2.1; Intel DMG Rosetta ile çalışır.
+- macOS imza: Release'te `ENABLE_HARDENED_RUNTIME = YES` + ad-hoc `CODE_SIGN_IDENTITY "-"` → FlutterMacOS.framework
+  (Flutter Team ID'li) "different Team IDs" ile reddedilir, uygulama açılışta çöker. Ya Developer ID ile her şeyi imzala
+  (`sign=true`) ya da hardened runtime'ı kapatıp ad-hoc imzala (`sign=false`, yalnızca iç test).
+- Ayrı iş (yapılmadı): `apply_embedded_security_settings()` içine `enable-check-update=N`, `allow-auto-update=N`
+  (custom client'ta zaten kapalı; Windows auto-update yolu için ek garanti).
 
 ## Dikkat
 - Lisans: RustDesk AGPL-3.0. Fork public olduğu sürece kaynak yükümlülüğü karşılanır; repoyu private yapma.

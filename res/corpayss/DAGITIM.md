@@ -28,10 +28,10 @@ gh run download <RUN_ID> -n CorpayssDesk-1.5.5-windows-x86_64 -D <bos_klasor>
 - Workflow'da `unzip` kurma adımı vardır: `windows-2022` imajının 20261207 sürümünde `unzip` yok
   ve `flutter-action` onsuz sessizce başarısız oluyor ("flutter is not recognized").
 
-## 1b. macOS derlemesi (GitHub Actions)
+## 1b. macOS derlemesi (GitHub Actions) — imzalı ve notarize
 
 Workflow: `.github/workflows/corpayss-desk-macos.yml` (`workflow_dispatch`; girdiler `build-x86_64`,
-`build-aarch64`, varsayılan ikisi de açık). Mac'te derleme yapılmaz; Mac yalnızca test ve (ileride) imzalama için gerekir.
+`build-aarch64`, `sign` — varsayılan hepsi açık). Mac'te derleme yapılmaz; Mac yalnızca test için gerekir.
 
 ```powershell
 gh workflow run corpayss-desk-macos.yml --ref corpayss-desk -f build-x86_64=true -f build-aarch64=false
@@ -39,22 +39,45 @@ gh run list --workflow corpayss-desk-macos.yml --limit 3
 gh run download <RUN_ID> -n CorpayssDesk-1.5.5-macos-x86_64 -D <bos_klasor>
 ```
 
-- Artifact `CorpayssDesk-<sürüm>-macos-<arch>` içinde imzasız `CorpayssDesk-<sürüm>-<arch>.dmg` (~36 MB).
+- Artifact `CorpayssDesk-<sürüm>-macos-<arch>`: Developer ID ile imzalı, notarize edilmiş ve staple'lanmış
+  `CorpayssDesk-<sürüm>-<arch>.dmg`. Artifact yalnızca imza, notarization ve tüm kontroller geçerse yüklenir.
 - Bundle id `com.corpayss.corpayssdesk`, URL şeması `corpayssdesk://`, uygulama `CorpayssDesk.app`;
   launchd etiketleri `com.carriez.CorpayssDesk_service` / `_server` (upstream `correct_app_name()` ile türetir).
   Kişisel RustDesk ile aynı Mac'te yan yana çalışır.
-- **Intel (x86_64)**: `macos-26-intel` runner'ı hemen alınır, ~85 dk. Apple Silicon Mac'te Rosetta 2 ile çalışır.
+- **Kurulum:** DMG'yi aç → `CorpayssDesk.app`'i Applications'a sürükle → Applications'tan başlat (uygulama
+  `/Applications/<APP_NAME>.app` yolunu bekler) → Sistem Ayarları → Gizlilik ve Güvenlik'te **Ekran Kaydı** ve
+  **Erişilebilirlik** izinlerini ver. Gatekeeper uyarısı ve `xattr` gerekmez.
+
+### İmzalama ve notarization
+
+- İmza kimliği: "Developer ID Application: ONDER YILMAZ (H765743496)" (Apple Developer Program, yıllık).
+- Repo secret'ları (değerleri repoda/loglarda yok): `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD` (sertifika + özel anahtar),
+  `NOTARY_KEY_P8_BASE64`, `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` (App Store Connect API anahtarı, notarytool).
+- Akış (yalnızca `workflow_dispatch`; pull_request'te imza adımları çalışmaz): p12 geçici keychain'e aktarılır
+  (Developer ID G2 ara sertifikası Apple'dan indirilip eklenir, tam 1 geçerli kimlik beklenir) →
+  `.github/scripts/sign-macos-app.sh` ile önce Frameworks içindeki Mach-O'lar ve `.framework`'ler, sonra `service`,
+  en son `.app` (`--options runtime --timestamp`, entitlements ana uygulamaya) → create-dmg → DMG imzası →
+  `.github/scripts/corpayss-macos-notarize.sh` (`notarytool submit`, submission ID loglanır, 30 dk'lık dilimlerle
+  en fazla 4 bekleme; süre dolarsa aynı ID `notarytool info` ile takip edilir, yeniden gönderilmez; red olursa
+  `notarytool log` çıktısı) → `stapler staple` + `validate` → `.github/scripts/corpayss-macos-verify.sh`
+  (`codesign --verify --deep --strict`, `spctl` DMG ve uygulama için, `lipo -archs`, `--version`, DMG'den kopyalanan
+  uygulamayı açıp 15 sn sonra süreç yaşıyor mu ve crash raporu var mı kontrolü) → artifact. Keychain ve anahtar
+  dosyaları `if: always()` adımında silinir.
+- Sertifika yenileme: yeni p12'yi base64 ile `MACOS_P12_BASE64`/`MACOS_P12_PASSWORD` secret'larına yaz; notary
+  anahtarı App Store Connect'te iptal edilirse `NOTARY_*` üçlüsünü güncelle.
+- `sign=false`: hardened runtime kapatılır, paket ad-hoc imzalanır, artifact adı `-unsigned` olur; yalnızca iç test için.
+  **Neden:** ad-hoc ana ikili + hardened runtime, Team ID ile imzalı `FlutterMacOS.framework`'ü yükleyemez
+  ("different Team IDs" dyld hatası) → uygulama açılışta çöker (2026-12-15'teki ilk Intel paketi böyleydi).
+
+### Runner notları
+
+- **Intel (x86_64)**: `macos-26-intel` hemen alınır, ~85 dk. Apple Silicon Mac'te Rosetta 2 ile çalışır.
   Homebrew Intel için paket vermediğinden workflow'da `brew install llvm` **yoktur** (kaynaktan 5+ saat derleyip
   patlıyor; Xcode'un libclang'i yetiyor). GitHub Intel runner'ları 2027'de kaldırılacak.
-- **Apple Silicon (aarch64)**: `macos-26` runner'ı gündüz (ABD çalışma saatleri) çoğu zaman bulunamıyor;
-  iş 15 dk bekleyip "not acquired by Runner" ile iptal oluyor. Gece (TR 02:00–06:00) başlatın.
-  Kalıcı çözüm: Mac'te self-hosted runner ya da Mac'te `python3 build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit`.
-- Kurulum: DMG'yi aç → `CorpayssDesk.app`'i Applications'a sürükle → imzasız olduğu için ilk açılışta
-  `xattr -d com.apple.quarantine /Applications/CorpayssDesk.app` **veya** sağ tık → Aç. Sonra Sistem Ayarları →
-  Gizlilik ve Güvenlik'te **Ekran Kaydı** ve **Erişilebilirlik** izni verilir. Kurulum DMG'den değil, Applications'tan
-  başlatılmalı; uygulama `/Applications/<APP_NAME>.app` yolunu bekler.
-- İmzalama/noter: Apple Developer Program ($99/yıl) gerekir; workflow `MACOS_P12_BASE64` vb. sırlar tanımlıysa upstream
-  ile aynı imzalama adımlarına genişletilebilir. Şimdilik imzasız dağıtım + xattr talimatı.
+- **Apple Silicon (aarch64)**: `macos-26` (arm64 havuzu: `macos-latest`/`macos-15`/`macos-26` aynı havuz, 3 vCPU M1).
+  ABD gündüzünde çoğu zaman bulunamıyor; iş 15 dk bekleyip "not acquired by Runner" ile iptal oluyor (belgelenmemiş,
+  uzatılamıyor). Daha büyük runner'lar yalnızca Team/Enterprise planında. Gece (TR 02:00–06:00) başlatın;
+  upstream 03:23 TR'de anında runner alıyor. `macos-15` imajı Ağustos 2027'de kullanımdan kalkmaya başlıyor.
 
 ## 2. Kurulum ve birlikte çalışma
 
@@ -150,4 +173,4 @@ RustDesk AGPL-3.0 lisanslıdır. CorpayssDesk dağıtılan türev bir çalışma
 | Tarih | Commit | Run | Not |
 |---|---|---|---|
 | 2026-12-12 | `abb9f374f` | 48932061006 | İlk dağıtım adayı: ayrı kimlik, gömülü sunucu/güvenlik, Corpayss ikon ve Hakkında sayfası |
-| 2026-12-15 | `fc9a63c09` | 49581392419 | İlk macOS (Intel x86_64) DMG'si, imzasız; Apple Silicon derlemesi runner bekliyor |
+| 2026-12-15 | `fc9a63c09` | 49581392419 | İlk macOS (Intel) DMG'si, imzasız: ad-hoc + hardened runtime yüzünden M6 Mac'te açılışta çöktü, **kullanma** |

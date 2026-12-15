@@ -1,9 +1,20 @@
 # CorpayssDesk: macOS build (x86_64 and Apple Silicon) of the Corpayss-branded client.
 #
 # A trimmed copy of `build-for-macOS` in flutter-build.yml, started by hand
-# (workflow_dispatch) on the fork. It reuses upstream's bridge workflow unchanged and leaves
-# out signing, notarization, update metadata and GitHub releases: the DMGs are unsigned
-# (Gatekeeper: right-click > Open, or `xattr -d com.apple.quarantine`).
+# (workflow_dispatch) on the fork. It reuses upstream's bridge workflow and signing script
+# and leaves out update metadata and GitHub releases.
+#
+# Signing (input `sign`, default on): the Developer ID certificate from the repository
+# secrets is imported into a throw-away keychain, every Mach-O in the bundle is signed with
+# hardened runtime (.github/scripts/sign-macos-app.sh), the DMG is signed, notarized with
+# `notarytool` and stapled, and the result is verified by mounting the DMG and launching
+# the app. The keychain and key files are deleted even when a step fails. Required secrets:
+# MACOS_P12_BASE64, MACOS_P12_PASSWORD, NOTARY_KEY_P8_BASE64, NOTARY_KEY_ID, NOTARY_ISSUER_ID.
+# Signing only runs for workflow_dispatch, never for pull_request events.
+#
+# `sign: false` turns hardened runtime off and ad-hoc signs the whole bundle (an ad-hoc main
+# executable with hardened runtime cannot load the Team-ID-signed FlutterMacOS.framework:
+# "different Team IDs" dyld abort). Its artifact is marked "-unsigned".
 #
 # The identity and server settings are compile-time constants read with `option_env!`
 # in src/common.rs (`BUILD_APP_NAME`, `BUILD_RENDEZVOUS_SERVER`, `BUILD_RS_PUB_KEY`,
@@ -41,6 +52,10 @@ on:
         description: "Build the Apple Silicon (aarch64) DMG"
         type: boolean
         default: true
+      sign:
+        description: "Sign with Developer ID, notarize and staple (needs the MACOS_*/NOTARY_* secrets). Off: ad-hoc signed, hardened runtime off, artifact marked unsigned."
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -59,6 +74,8 @@ env:
   RENDEZVOUS_SERVER: ${{ inputs.rendezvous-server }}
   RS_PUB_KEY: ${{ inputs.rs-pub-key }}
   API_SERVER: ${{ inputs.api-server }}
+  # Developer ID signing is only possible from a hand-started run on this repository.
+  SIGN: ${{ inputs.sign && github.event_name == 'workflow_dispatch' }}
 
 jobs:
   generate-bridge:
@@ -253,6 +270,15 @@ jobs:
           cargo -V
           rustc -V
 
+      - name: Turn hardened runtime off (unsigned build)
+        if: env.SIGN != 'true'
+        shell: bash
+        run: |
+          # Ad-hoc signature + hardened runtime = library validation with no Team ID; the
+          # Team-ID-signed FlutterMacOS.framework is then refused and the app aborts at launch.
+          sed -i -e 's/ENABLE_HARDENED_RUNTIME = YES;/ENABLE_HARDENED_RUNTIME = NO;/' flutter/macos/Runner.xcodeproj/project.pbxproj
+          grep -c "ENABLE_HARDENED_RUNTIME = NO;" flutter/macos/Runner.xcodeproj/project.pbxproj
+
       - name: Build ${{ env.APP_NAME }}
         run: |
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
@@ -279,17 +305,122 @@ jobs:
             echo "::warning::${APP_NAME} reports version '$reported_version', expected '$VERSION'"
           fi
 
-      - name: Create unsigned dmg
+      - name: Import the Developer ID certificate and notary key
+        if: env.SIGN == 'true'
+        shell: bash
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          for v in MACOS_P12_BASE64 MACOS_P12_PASSWORD NOTARY_KEY_P8_BASE64; do
+            if [ -z "${!v:-}" ]; then echo "::error::secret $v is not set (use sign=false for an unsigned build)"; exit 1; fi
+          done
+          keychain="$RUNNER_TEMP/corpayss-build.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
+          echo "CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          umask 077
+          printf '%s' "$MACOS_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
+          echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # Developer ID G2 intermediate: codesign needs the chain to rate the identity valid.
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" -T /usr/bin/codesign > /dev/null
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$MACOS_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security > /dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          identities=$(security find-identity -v -p codesigning "$keychain" | grep "Developer ID Application" || true)
+          count=$(printf '%s\n' "$identities" | grep -c "Developer ID Application" || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one valid 'Developer ID Application' identity, found $count"
+            security find-identity -v -p codesigning "$keychain"
+            exit 1
+          fi
+          echo "Signing identity: $identities"
+          hash=$(printf '%s\n' "$identities" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) .*/\1/p')
+          test -n "$hash"
+          echo "CODESIGN_HASH=$hash" >> "$GITHUB_ENV"
+
+      - name: Codesign the app bundle (Developer ID, hardened runtime)
+        if: env.SIGN == 'true'
+        shell: bash
+        run: |
+          # Last change to the bundle: frameworks and dylibs first, then `service`, then the app.
+          bash ./.github/scripts/sign-macos-app.sh \
+            "./flutter/build/macos/Build/Products/Release/${APP_NAME}.app" \
+            "$CODESIGN_HASH" \
+            ./flutter/macos/Runner/Release.entitlements
+
+      - name: Ad-hoc sign the app bundle (unsigned build)
+        if: env.SIGN != 'true'
+        shell: bash
+        run: |
+          # Same order as sign-macos-app.sh, ad-hoc and without hardened runtime.
+          app="./flutter/build/macos/Build/Products/Release/${APP_NAME}.app"
+          while IFS= read -r -d '' code; do
+            if file -b "$code" | grep -q 'Mach-O'; then codesign --force --sign - "$code"; fi
+          done < <(find "$app/Contents/Frameworks" -type f -print0)
+          while IFS= read -r -d '' fw; do
+            codesign --force --sign - "$fw"
+          done < <(find "$app/Contents/Frameworks" -depth -type d -name '*.framework' -print0)
+          codesign --force --sign - "$app/Contents/MacOS/service"
+          codesign --force --sign - --generate-entitlement-der --entitlements ./flutter/macos/Runner/Release.entitlements "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+
+      - name: Set the DMG name
+        shell: bash
+        run: |
+          if [ "$SIGN" = "true" ]; then suffix=""; else suffix="-unsigned"; fi
+          echo "DMG_NAME=${APP_NAME}-${VERSION}-${{ matrix.job.arch }}${suffix}.dmg" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=${APP_NAME}-${VERSION}-macos-${{ matrix.job.arch }}${suffix}" >> "$GITHUB_ENV"
+
+      - name: Create dmg
+        shell: bash
         run: |
           CREATE_DMG="$(command -v create-dmg)"
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
-          create-dmg --icon "${APP_NAME}.app" 200 190 --hide-extension "${APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 ${APP_NAME}-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/${APP_NAME}.app
+          create-dmg --icon "${APP_NAME}.app" 200 190 --hide-extension "${APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "$DMG_NAME" "./flutter/build/macos/Build/Products/Release/${APP_NAME}.app"
+          test -f "$DMG_NAME"
 
-      - name: Upload unsigned macOS DMG
+      - name: Sign, notarize and staple the dmg
+        if: env.SIGN == 'true'
+        shell: bash
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          codesign --force --timestamp --sign "$CODESIGN_HASH" --verbose=2 "$DMG_NAME"
+          bash ./.github/scripts/corpayss-macos-notarize.sh "$DMG_NAME" "$NOTARY_KEY_PATH" "$NOTARY_KEY_ID" "$NOTARY_ISSUER_ID"
+
+      - name: Verify the dmg (signature, Gatekeeper, architectures, launch)
+        shell: bash
+        run: |
+          bash ./.github/scripts/corpayss-macos-verify.sh "$DMG_NAME" "$APP_NAME" "${{ matrix.job.arch == 'aarch64' && 'arm64' || 'x86_64' }}" "$SIGN"
+
+      # Only reached when signing, notarization and every check above passed.
+      - name: Upload macOS DMG
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-macos-${{ matrix.job.arch }}
+          name: ${{ env.ARTIFACT_NAME }}
           # The DMG itself, not the .app directory: an archive would break the bundle's symlinks.
-          path: ${{ env.APP_NAME }}-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg
+          path: ${{ env.DMG_NAME }}
           if-no-files-found: error
+
+      - name: Remove the signing keychain and key files
+        if: always()
+        shell: bash
+        run: |
+          pkill -f "/Contents/MacOS/${APP_NAME}" 2>/dev/null || true
+          hdiutil detach "$RUNNER_TEMP/corpayss-verify/mount" -force -quiet 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/DeveloperIDG2CA.cer" "$RUNNER_TEMP/notary-wait.json"
+          if [ -n "${CODESIGN_KEYCHAIN:-}" ] && [ -f "$CODESIGN_KEYCHAIN" ]; then
+            security list-keychains -d user -s login.keychain-db || true
+            security delete-keychain "$CODESIGN_KEYCHAIN" && echo "keychain removed"
+          fi
