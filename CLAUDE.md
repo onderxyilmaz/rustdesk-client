@@ -42,7 +42,7 @@ Corpayss çalışanlarına ayar yapmadan dağıtılabilmeli.
    macOS: `.github/workflows/corpayss-desk-macos.yml` (girdiler `build-x86_64` / `build-aarch64` / `sign`).
    Developer ID imza + notarization + staple (secret'lar: `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD`, `NOTARY_KEY_P8_BASE64`,
    `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID`; değerlerini asla isteme/loglama). Script'ler `.github/scripts/corpayss-macos-*.sh`
-   ve upstream `sign-macos-app.sh`. **aarch64 bekliyor:** GitHub arm64 runner'ı gündüz bulunamıyor, gece (03:00 TR) başlat.
+   ve upstream `sign-macos-app.sh`. **aarch64 tamam** (run 49682855216, 03:23 TR, runner 17 dk sonra alındı). arm64 runner'ı gündüz bulunamıyor; gece (03:00 TR) başlat.
    Branding: `flutter/macos/Runner/Configs/AppInfo.xcconfig` (`PRODUCT_NAME`, bundle id `com.corpayss.corpayssdesk`),
    `MainMenu.xib` `customModule` = PRODUCT_NAME (yoksa açılışta çöker), `AppIcon.icns` + tray PNG'leri `gen_icons.py` üretir.
    Rust tarafında değişiklik gerekmedi (`correct_app_name()` launchd plist'lerini çalışma zamanında düzeltir).
